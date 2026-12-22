@@ -1,0 +1,52 @@
+{
+  "name": "berthyard",
+  "version": "0.0.0",
+  "description": "Run AI coding agents in parallel, each on its own branch in an isolated environment that berth generates from your repo.",
+  "license": "AGPL-3.0-only",
+  "author": "Paul Isache",
+  "homepage": "https://github.com/Paul-Isache/berthyard#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Paul-Isache/berthyard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Paul-Isache/berthyard/issues"
+  },
+  "keywords": [
+    "ai",
+    "coding-agents",
+    "claude-code",
+    "docker",
+    "git",
+    "worktree",
+    "devcontainer",
+    "cli"
+  ],
+  "type": "module",
+  "bin": {
+    "berth": "dist/src/bin.js"
+  },
+  "files": [
+    "dist/src",
+    "assets/logo",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "pretest": "npm run build",
+    "test": "node --test \"dist/test/**/*.test.js\"",
+    "check": "npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}
