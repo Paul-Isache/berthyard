@@ -16,10 +16,15 @@ describe("command registry", () => {
     for (const c of COMMANDS) assert.ok([1, 2, 3].includes(c.phase), c.name);
   });
 
-  it("covers the MVP commands named in the plan", () => {
+  it("ships the MVP commands named in the plan", () => {
     for (const n of ["init", "up", "ls", "attach", "diff", "down"]) {
       assert.equal(findCommand(n)?.phase, 1, n);
+      assert.equal(findCommand(n)?.ready, true, n);
     }
+  });
+
+  it("marks every later-phase command as not ready", () => {
+    for (const c of COMMANDS) if (c.phase > 1) assert.equal(c.ready, false, c.name);
   });
 
   it("finds commands by exact name only", () => {

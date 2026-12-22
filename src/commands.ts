@@ -13,61 +13,95 @@ export interface CommandSpec {
   readonly summary: string;
   /** Roadmap phase that ships it. */
   readonly phase: Phase;
+  /** Built and working, rather than a planned stub. */
+  readonly ready: boolean;
 }
 
 /** Every command in the plan, in the order `berth --help` lists them. */
 export const COMMANDS: readonly CommandSpec[] = [
   {
     name: "init",
-    args: "",
+    args: "[--force] [--no-verify] [--agent <name>] [--workdir <dir>]",
     summary: "Scan the repo, write berth.yaml, generate artifacts, run verification",
     phase: 1,
+    ready: true,
   },
   {
     name: "doctor",
     args: "",
     summary: "Check Docker, free RAM, manifest health, unresolved fields, stale image",
     phase: 2,
+    ready: false,
   },
   {
     name: "up",
-    args: '<branch> [--agent <name>] [-p "task"]',
+    args: '<task> [--agent <name>] [-p "prompt"] [--base <ref>] [--detach]',
     summary: "Create the branch, start the environment, launch the agent",
     phase: 1,
+    ready: true,
   },
   {
     name: "ls",
-    args: "",
-    summary: "List tasks with status, branch, ports, RAM and last activity",
+    args: "[--json]",
+    summary: "List tasks with their state, branch, commits and ports",
     phase: 1,
+    ready: true,
   },
-  { name: "attach", args: "<branch>", summary: "Open the agent's terminal session", phase: 1 },
-  { name: "logs", args: "<branch>", summary: "Show agent and service logs", phase: 2 },
-  { name: "open", args: "<branch>", summary: "Open that branch's preview URL", phase: 2 },
-  { name: "diff", args: "<branch>", summary: "Show the diff against the base branch", phase: 1 },
+  {
+    name: "attach",
+    args: "<task>",
+    summary: "Open the agent's terminal session",
+    phase: 1,
+    ready: true,
+  },
+  {
+    name: "logs",
+    args: "<task> [--install] [--follow]",
+    summary: "Show the task's setup and install logs",
+    phase: 1,
+    ready: true,
+  },
+  {
+    name: "open",
+    args: "<task>",
+    summary: "Open that branch's preview URL",
+    phase: 2,
+    ready: false,
+  },
+  {
+    name: "diff",
+    args: "<task> [--stat]",
+    summary: "Copy the task's commits to its branch and show the diff against its base",
+    phase: 1,
+    ready: true,
+  },
   {
     name: "review",
-    args: "<branch>",
+    args: "<task>",
     summary: "Diff, test result, agent summary and preview in one view",
     phase: 3,
+    ready: false,
   },
   {
     name: "merge",
-    args: "<branch>",
+    args: "<task>",
     summary: "Fetch commits, then merge locally or push and open a PR",
     phase: 3,
+    ready: false,
   },
   {
     name: "down",
-    args: "<branch>",
-    summary: "Remove the container, services and volumes",
+    args: "<task> [--discard]",
+    summary: "Copy the task's commits to its branch, then remove its container",
     phase: 1,
+    ready: true,
   },
   {
     name: "gc",
     args: "",
     summary: "Remove orphaned containers, old images and dead volumes",
     phase: 2,
+    ready: false,
   },
 ];
 

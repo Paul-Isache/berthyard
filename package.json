@@ -48,5 +48,9 @@
     "@biomejs/biome": "2.6.11",
     "@types/node": "^22.20.8",
     "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "smol-toml": "1.9.1",
+    "yaml": "2.9.1"
   }
 }

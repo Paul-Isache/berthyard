@@ -15,10 +15,10 @@ export interface RunResult {
 }
 
 /** Runs the CLI in-process and captures what it prints. */
-export function runCli(...argv: string[]): RunResult {
+export async function runCli(...argv: string[]): Promise<RunResult> {
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = { out: (l) => out.push(l), err: (l) => err.push(l) };
-  const code = run(argv, io);
+  const code = await run(argv, io);
   return { code, stdout: out.join("\n"), stderr: err.join("\n") };
 }

@@ -32,3 +32,18 @@ jobs:
       - run: npm test
       - name: Package contents
         run: npm pack --dry-run
+
+  docker-e2e:
+    name: End to end with Docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: init, up, ls, diff and down against a real Docker daemon
+        run: npm test
+        env:
+          BERTH_DOCKER_TESTS: "1"

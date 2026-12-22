@@ -109,10 +109,10 @@ describe("built CLI", () => {
   });
 
   it("exits 3 with a message on stderr for a planned command", () => {
-    const r = spawnSync(process.execPath, [bin, "up", "fix-login"], { encoding: "utf8" });
+    const r = spawnSync(process.execPath, [bin, "review", "fix-login"], { encoding: "utf8" });
     assert.equal(r.status, 3);
     assert.equal(r.stdout, "");
-    assert.match(r.stderr, /^berth up: not implemented yet/);
+    assert.match(r.stderr, /^berth review: not implemented yet/);
   });
 
   it("is included in the published package files", () => {

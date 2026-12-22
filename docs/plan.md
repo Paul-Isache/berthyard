@@ -275,6 +275,13 @@ Built-ins use the same interfaces as third-party plugins, loaded as npm packages
 
 ## Roadmap
 
+**Status, 22 December 2026:** Phase 1's commands work (`init`, `up`, `ls`, `attach`, `logs`, `diff`, `down`) with Node and Python detection, the Docker backend, Claude Code and Codex, and bundle-based sync. Its first real-repo results: a large pnpm and turbo monorepo with 17 workspaces installs and runs its tests in a task, and seven smaller repos of different ages scan into valid manifests. Decisions made while building it:
+
+- Agent CLIs run on berth's own Node 22 inside the image, so a project pinned to an old Node still gets working agents.
+- `init` finds a project in a subfolder, and `workdir` in `berth.yaml` records it.
+- A CA from `BERTH_CA_CERT` or `NODE_EXTRA_CA_CERTS` is added to the image, for networks that inspect TLS.
+- Task state lives in container labels only; the SQLite file is not needed yet.
+
 The MVP takes about 6–8 weeks part-time, and each later phase starts only after the previous gate passes.
 
 | Phase               | Duration   | Goal                                                           | Gate to continue                                                                   |
