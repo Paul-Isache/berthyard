@@ -87,6 +87,20 @@ describe("Dockerfile", () => {
     assert.match(dockerfile(node({ workdir: "server" })), /^WORKDIR \/opt\/berth\/deps\/server$/m);
   });
 
+  it("replaces the Node image's dangling Yarn link when the project uses Yarn", () => {
+    const d = dockerfile(node({ packageManager: { node: { name: "yarn", confidence: "high" } } }));
+    assert.match(
+      d,
+      /RUN rm -f \/usr\/local\/bin\/yarn \/usr\/local\/bin\/yarnpkg && npm install --global/,
+    );
+  });
+
+  it("never leaves an empty line inside a RUN continuation", () => {
+    for (const d of [dockerfile(node()), dockerfile(node(), { caCert: "/x" })]) {
+      assert.doesNotMatch(d, /\\\n\s*\n/);
+    }
+  });
+
   it("installs only the chosen agents", () => {
     const d = dockerfile(node({ agents: { default: "codex", install: ["codex"] } }));
     assert.match(d, /@openai\/codex/);
@@ -141,6 +155,7 @@ describe("scripts in the image", () => {
     assert.match(START_SCRIPT, /PROJECT_DIR="\/workspace\/\$\{BERTH_WORKDIR:-\.\}"/);
     assert.match(START_SCRIPT, /tmux new-session -d -s agent/);
     assert.match(START_SCRIPT, /claude --dangerously-skip-permissions/);
+    assert.match(START_SCRIPT, /timeout --kill-after=10 "\$\{BERTH_TEST_TIMEOUT:-1800\}"/);
   });
 
   it("tells the agent the rules and the commands", () => {

@@ -255,6 +255,23 @@ describe("scan: smaller Node projects", () => {
     assert.ok(m.notes.some((n) => n.startsWith("Node version: .nvmrc says 22")));
   });
 
+  it("derives commands from a package manager locked in berth.yaml", () => {
+    const repo = new MemoryRepo({
+      "package.json": json({ scripts: { test: "jest" } }),
+      "yarn.lock": "",
+      "package-lock.json": "{}",
+    });
+    assert.equal(scan(repo).manifest.commands.test?.run, "yarn test");
+    const { manifest: m } = scan(repo, {
+      nodePackageManager: { name: "npm", confidence: "high", locked: true },
+    });
+    assert.equal(m.packageManager.node?.name, "npm");
+    assert.equal(m.packageManager.node?.locked, true);
+    assert.equal(m.commands.install?.run, "npm ci");
+    assert.equal(m.commands.test?.run, "npm test");
+    assert.ok(m.notes.some((n) => n.includes("yarn.lock is also present")));
+  });
+
   it("services from docker-compose", () => {
     const { manifest: m } = scan(
       new MemoryRepo({

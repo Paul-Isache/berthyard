@@ -8,7 +8,9 @@ import {
   type Command,
   type CommandKind,
   type Manifest,
+  type NodePackageManager,
   normalize,
+  type PackageManager,
   type Port,
   type Service,
 } from "../manifest.js";
@@ -35,6 +37,8 @@ export interface ScanOptions {
   agent?: AgentName;
   /** Directory of the project inside the repo. Found automatically when the root holds none. */
   workdir?: string;
+  /** A Node package manager locked in berth.yaml: commands are derived from it instead. */
+  nodePackageManager?: PackageManager<NodePackageManager>;
 }
 
 /** Reads a repository and proposes a berth.yaml. Reads files only: nothing is executed. */
@@ -75,7 +79,7 @@ export function scan(fullRepo: RepoFiles, opts: ScanOptions = {}): ScanResult {
   const osPackages = new Set<string>();
   const buildInputs = new Set<string>();
 
-  const node = detectNode(repo, jobs);
+  const node = detectNode(repo, jobs, opts.nodePackageManager);
   const python = detectPython(repo, jobs);
 
   const runtime: Manifest["runtime"] = {};

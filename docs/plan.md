@@ -275,12 +275,14 @@ Built-ins use the same interfaces as third-party plugins, loaded as npm packages
 
 ## Roadmap
 
-**Status, 22 December 2026:** Phase 1's commands work (`init`, `up`, `ls`, `attach`, `logs`, `diff`, `down`) with Node and Python detection, the Docker backend, Claude Code and Codex, and bundle-based sync. Its first real-repo results: a large pnpm and turbo monorepo with 17 workspaces installs and runs its tests in a task, and seven smaller repos of different ages scan into valid manifests. Decisions made while building it:
+**Status, 22 December 2026:** Phase 1's commands work (`init`, `up`, `ls`, `attach`, `logs`, `diff`, `down`) with Node and Python detection, the Docker backend, Claude Code and Codex, and bundle-based sync. First real-repo results: a large pnpm and turbo monorepo with 17 workspaces installs and passes about 5,000 tests in a task. Of seven smaller repos of different ages, all scan into valid manifests; five install cleanly, and the other two fail for reasons in the repos themselves (a stale lockfile, Node 6-era dependencies), which berth reports. Decisions made while building it:
 
 - Agent CLIs run on berth's own Node 22 inside the image, so a project pinned to an old Node still gets working agents.
 - `init` finds a project in a subfolder, and `workdir` in `berth.yaml` records it.
 - A CA from `BERTH_CA_CERT` or `NODE_EXTRA_CA_CERTS` is added to the image, for networks that inspect TLS.
 - Task state lives in container labels only; the SQLite file is not needed yet.
+- Images set `CI=true` so test runners do not wait in watch mode, and verification stops a test run after 30 minutes (`--test-timeout`).
+- A package manager marked `locked: true` drives the commands a rescan derives.
 
 The MVP takes about 6–8 weeks part-time, and each later phase starts only after the previous gate passes.
 

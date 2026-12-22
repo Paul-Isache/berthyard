@@ -56,7 +56,12 @@ export function readJson<T>(repo: RepoFiles, path: string): T | undefined {
   }
 }
 
-export function detectNode(repo: RepoFiles, jobs: CiJob[]): NodeFindings | undefined {
+export function detectNode(
+  repo: RepoFiles,
+  jobs: CiJob[],
+  /** A package manager a person chose in berth.yaml; the scan then derives commands from it. */
+  chosen?: PackageManager<NodePackageManager>,
+): NodeFindings | undefined {
   const pkg = readJson<PackageJson>(repo, "package.json");
   if (!pkg) return undefined;
   const notes: string[] = [];
@@ -81,14 +86,18 @@ export function detectNode(repo: RepoFiles, jobs: CiJob[]): NodeFindings | undef
         pmSignals.push({ value: m[1]?.startsWith("pnpm") ? "pnpm" : "bun", source: step.file });
     }
   }
-  const pmDecided = decide(dedupe(pmSignals));
+  const pmDecided = chosen
+    ? { value: chosen.name, source: chosen.source ?? "berth.yaml", confidence: chosen.confidence }
+    : decide(dedupe(pmSignals));
   const pmName = (pmDecided?.value ?? "npm") as NodePackageManager;
-  const packageManager: PackageManager<NodePackageManager> = {
-    name: pmName,
-    source: pmDecided?.source ?? "default",
-    confidence: pmDecided?.confidence ?? "low",
-  };
-  if (pmVersion) packageManager.version = pmVersion;
+  const packageManager: PackageManager<NodePackageManager> = chosen
+    ? { ...chosen }
+    : {
+        name: pmName,
+        source: pmDecided?.source ?? "default",
+        confidence: pmDecided?.confidence ?? "low",
+      };
+  if (pmVersion && !chosen) packageManager.version = pmVersion;
   const otherLocks = lockfiles.filter((f) => LOCKFILES[f] !== pmName);
   if (otherLocks.length > 0) {
     notes.push(

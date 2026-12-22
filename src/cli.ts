@@ -205,6 +205,7 @@ const HANDLERS: Record<string, Handler> = {
       "no-verify": { type: "boolean" },
       agent: { type: "string" },
       workdir: { type: "string" },
+      "test-timeout": { type: "string" },
     });
     const opts: Parameters<typeof init>[0] = {
       cwd: deps.cwd,
@@ -214,6 +215,11 @@ const HANDLERS: Record<string, Handler> = {
     const agent = agentOption(values.agent);
     if (agent) opts.agent = agent;
     if (values.workdir) opts.workdir = values.workdir;
+    if (values["test-timeout"]) {
+      const t = Number.parseInt(values["test-timeout"], 10);
+      if (!(t > 0)) throw new UsageError("--test-timeout must be a number of seconds");
+      opts.testTimeout = t;
+    }
     return init(opts, deps.backend, io);
   },
 

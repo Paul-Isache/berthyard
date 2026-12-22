@@ -21,7 +21,7 @@ export interface CommandSpec {
 export const COMMANDS: readonly CommandSpec[] = [
   {
     name: "init",
-    args: "[--force] [--no-verify] [--agent <name>] [--workdir <dir>]",
+    args: "[--force] [--no-verify] [--agent <name>] [--workdir <dir>] [--test-timeout <s>]",
     summary: "Scan the repo, write berth.yaml, generate artifacts, run verification",
     phase: 1,
     ready: true,

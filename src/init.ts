@@ -30,6 +30,8 @@ export interface InitOptions {
   verify?: boolean;
   agent?: AgentName;
   workdir?: string;
+  /** Seconds the test command may run during verification. */
+  testTimeout?: number;
 }
 
 /** Exit codes for `berth init` verification. */
@@ -48,10 +50,12 @@ export async function init(opts: InitOptions, backend: Backend, io: Io): Promise
   }
 
   const repo = await loadRepo(root);
-  const scanOpts: { agent?: AgentName; project?: string; workdir?: string } = {};
+  const scanOpts: Parameters<typeof scan>[1] & object = {};
   if (opts.agent) scanOpts.agent = opts.agent;
   const workdir = opts.workdir ?? previous?.workdir;
   if (workdir) scanOpts.workdir = workdir;
+  const lockedPm = previous?.packageManager.node;
+  if (lockedPm?.locked) scanOpts.nodePackageManager = lockedPm;
   if (previous) scanOpts.project = previous.project;
   const { manifest: scanned, buildInputs } = scan(repo, scanOpts);
   const manifest = previous ? keepLocked(scanned, previous, opts.agent !== undefined) : scanned;
@@ -75,7 +79,7 @@ export async function init(opts: InitOptions, backend: Backend, io: Io): Promise
     return 0;
   }
   const project: Project = { root, gitCommonDir: await gitCommonDir(root), manifest, lock };
-  return verify(project, backend, buildInputs, io);
+  return verify(project, backend, buildInputs, io, opts.testTimeout);
 }
 
 /** Builds the image and runs install and test in a throwaway task, so a wrong manifest shows up now. */
@@ -84,6 +88,7 @@ export async function verify(
   backend: Backend,
   buildInputs: string[],
   io: Io,
+  testTimeout = 1800,
 ): Promise<number> {
   const { image } = await ensureImage(p, backend, io.out, buildInputs);
   io.out(
@@ -100,6 +105,7 @@ export async function verify(
   };
   if (p.manifest.commands.test) env.BERTH_TEST = p.manifest.commands.test.run;
   if (p.manifest.workdir) env.BERTH_WORKDIR = p.manifest.workdir;
+  env.BERTH_TEST_TIMEOUT = String(testTimeout);
   const r = await backend.run({
     name: `berth-${p.manifest.project}-verify-${process.pid}`,
     image,
@@ -126,6 +132,12 @@ export async function verify(
     );
     return VERIFY.ok;
   }
+  if (r.code === 21) {
+    io.err(
+      `berth: the environment works, but the tests did not finish within ${testTimeout}s. A test may leave something open (a server or a timer). Details: .berth/verify.log`,
+    );
+    return VERIFY.testsFailed;
+  }
   if (r.code === 20) {
     io.err(
       "berth: the environment works, but some tests failed. That may be true on this commit already, or the tests may need services berth does not start yet. Details: .berth/verify.log",
@@ -133,6 +145,12 @@ export async function verify(
     return VERIFY.testsFailed;
   }
   const why = r.code === 10 ? "the install command failed" : `setup failed (exit ${r.code})`;
+  const pm = p.manifest.packageManager.node;
+  if (r.code === 10 && pm?.confidence === "low") {
+    io.err(
+      `berth: the repo has more than one kind of lockfile and berth picked ${pm.name}. If another one is current, set packageManager.node.name and commands.install in ${MANIFEST_FILE}, mark them \`locked: true\`, and run \`berth init --force\`.`,
+    );
+  }
   io.err(
     `berth: the environment is broken: ${why}. Fix ${MANIFEST_FILE} and run \`berth init --force\`. Details: .berth/verify.log`,
   );
