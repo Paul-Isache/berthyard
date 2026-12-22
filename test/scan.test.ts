@@ -4,12 +4,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { validateManifest } from "../src/manifest.js";
-import { classifyNodeRun, isPlaceholderScript } from "../src/scan/node.js";
+import { classifyNodeRun, hasLiteralCredential, isPlaceholderScript } from "../src/scan/node.js";
 import { globToRegExp, isSecretFile, MemoryRepo, projectDirs } from "../src/scan/repo.js";
-import { scan } from "../src/scan/scan.js";
+import { projectName, scan } from "../src/scan/scan.js";
 import { decide, majorOf, pythonMinorOf } from "../src/scan/signals.js";
 
 const json = (v: unknown) => JSON.stringify(v, null, 2);
+/** A GitHub Actions expression, and an environment reference as config files write it. */
+const matrix = (key: string) => `$\{{ matrix.${key} }}`;
+const envRef = "$".concat("{NPM_TOKEN}");
 
 /** A pnpm + turbo monorepo with CI services, shaped like a real product repo. */
 function monorepo(): MemoryRepo {
@@ -415,6 +418,82 @@ describe("scan helpers", () => {
     }
   });
 
+  it("does not take a tool setup step or a matrix command for the project's own", () => {
+    for (const setup of [
+      "npm install -g pnpm",
+      "npm install --global npm@latest",
+      "npm i typescript@5",
+      "npm ci && npm run build",
+      `npx jest --shard=${matrix("shard")}`,
+      `pnpm test ${matrix("suite")}`,
+    ]) {
+      assert.equal(classifyNodeRun(setup), undefined, setup);
+    }
+    assert.equal(classifyNodeRun("npm install --legacy-peer-deps"), "install");
+    const { manifest: m } = scan(
+      new MemoryRepo({
+        "package.json": json({ name: "x", scripts: { test: "node --test" } }),
+        "package-lock.json": "{}",
+        ".github/workflows/ci.yml":
+          "jobs:\n  t:\n    steps:\n      - run: npm install -g npm@latest\n      - run: npm ci\n",
+      }),
+    );
+    assert.equal(m.commands.install?.run, "npm ci");
+  });
+
+  it("takes a Python test command from CI only from a step that runs pytest", () => {
+    const ci = (steps: string) =>
+      scan(
+        new MemoryRepo({
+          "requirements.txt": "flask\n",
+          "test_app.py": "",
+          ".github/workflows/ci.yml": `jobs:\n  t:\n    steps:\n${steps}`,
+        }),
+      ).manifest.commands.test?.run;
+    assert.equal(ci("      - run: pip install pytest pytest-cov\n"), undefined);
+    assert.equal(ci(`      - run: pytest tests/${matrix("suite")}\n`), undefined);
+    assert.equal(ci("      - run: pytest\n        working-directory: other\n"), undefined);
+    assert.equal(
+      ci("      - run: pip install pytest\n      - run: python -m pytest -q\n"),
+      "python -m pytest -q",
+    );
+    assert.equal(ci("      - run: coverage run -m pytest\n"), "coverage run -m pytest");
+  });
+
+  it("names the project so that Docker accepts the image name", () => {
+    const name = (root: string) => projectName(new MemoryRepo({}, root));
+    assert.equal(name("/x/Project (copy)"), "project-copy");
+    assert.equal(name("/x/my.app_v2"), "my.app_v2");
+    assert.equal(name("/x/a__b..c"), "a-b-c");
+    assert.equal(name("/x/---"), "project");
+  });
+
+  it("keeps a registry credential out of the image", () => {
+    assert.ok(hasLiteralCredential("//registry.npmjs.org/:_authToken=npm_abc123\n"));
+    assert.ok(hasLiteralCredential('npmAuthToken: "abc"\n'));
+    assert.ok(!hasLiteralCredential(`//registry.npmjs.org/:_authToken=${envRef}\n`));
+    assert.ok(!hasLiteralCredential(`npmAuthToken: "${envRef}"\nalways-auth=true\n`));
+    const files = { "package.json": json({ name: "x" }), "package-lock.json": "{}" };
+    const leaky = scan(new MemoryRepo({ ...files, ".npmrc": "//r.example/:_authToken=abc\n" }));
+    assert.ok(!leaky.buildInputs.includes(".npmrc"));
+    assert.match(leaky.manifest.notes.join("\n"), /\.npmrc holds a registry credential/);
+    const fine = scan(new MemoryRepo({ ...files, ".npmrc": "save-exact=true\n" }));
+    assert.ok(fine.buildInputs.includes(".npmrc"));
+  });
+
+  it("writes service names and ports that berth.yaml accepts", () => {
+    const { manifest: m } = scan(
+      new MemoryRepo({
+        "package.json": json({ name: "x", scripts: { dev: "vite --port 99999" } }),
+        "compose.yaml":
+          "services:\n  My.DB:\n    image: postgres:16\n  _cache:\n    image: redis:7\n",
+      }),
+    );
+    assert.deepEqual(Object.keys(m.services).sort(), ["cache", "my-db"]);
+    assert.deepEqual(m.ports, []);
+    assert.deepEqual(validateManifest(m), []);
+  });
+
   it("recognises npm's placeholder test script", () => {
     assert.ok(isPlaceholderScript('echo "Error: no test specified" && exit 1'));
     assert.ok(!isPlaceholderScript("jest"));
@@ -426,6 +505,12 @@ describe("scan helpers", () => {
     assert.equal(majorOf("^18 || ^20"), "20");
     assert.equal(majorOf("v22.11.0"), "22");
     assert.equal(majorOf("lts/*"), undefined);
+    // An upper bound excludes its own major.
+    assert.equal(majorOf(">=18 <21"), "20");
+    assert.equal(majorOf(">=14.17.0 <19.0.0"), "18");
+    assert.equal(majorOf(">=16 <=18"), "18");
+    assert.equal(majorOf(">=18.0.0 <20.5"), "20");
+    assert.equal(majorOf("18.x"), "18");
     assert.equal(pythonMinorOf(">=3.11,<4"), "3.11");
     assert.equal(pythonMinorOf("3"), undefined);
   });
@@ -459,6 +544,9 @@ describe("scan helpers", () => {
     assert.ok(!globToRegExp("apps/*").test("apps/web/x"));
     assert.ok(globToRegExp("packages/**").test("packages/a/b"));
     assert.ok(globToRegExp("./tools/").test("tools"));
+    assert.ok(globToRegExp("{apps,packages}/*").test("packages/ui"));
+    assert.ok(!globToRegExp("{apps,packages}/*").test("tools/ui"));
+    assert.ok(globToRegExp("a{b").test("a{b"));
     for (const f of [
       ".env",
       ".env.local",

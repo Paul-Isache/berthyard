@@ -236,14 +236,18 @@ const HANDLERS: Record<string, Handler> = {
       1,
     );
     const task = checkTaskName(positionals[0]);
-    const p = await loadProject(deps.cwd);
-    await requireDocker(deps.backend);
     const opts: Parameters<typeof up>[3] = { detach: values.detach ?? false };
     const agent = agentOption(values.agent);
     if (agent) opts.agent = agent;
     if (values.prompt) opts.prompt = values.prompt;
     if (values.base) opts.base = values.base;
-    if (values.timeout) opts.timeout = Number.parseInt(values.timeout, 10);
+    if (values.timeout) {
+      const t = Number.parseInt(values.timeout, 10);
+      if (!(t > 0)) throw new UsageError("--timeout must be a number of seconds");
+      opts.timeout = t;
+    }
+    const p = await loadProject(deps.cwd);
+    await requireDocker(deps.backend);
     return up(p, deps.backend, task, opts, io);
   },
 
@@ -373,7 +377,7 @@ const HANDLERS: Record<string, Handler> = {
       }
       if (s.commits > 0) io.out(`berth: ${plural(s.commits, "commit")} kept on ${s.branch}.`);
     }
-    await remove(deps.backend, info);
+    await remove(p, deps.backend, info);
     io.out(`berth: removed task '${task}'.`);
     return EXIT_OK;
   },

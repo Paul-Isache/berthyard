@@ -189,7 +189,12 @@ export function detectNode(
   const buildInputs = new Set<string>(["package.json"]);
   for (const f of lockfiles.filter((l) => LOCKFILES[l] === pmName)) buildInputs.add(f);
   for (const f of [".npmrc", "pnpm-workspace.yaml", ".yarnrc.yml", ".yarnrc", "bunfig.toml"]) {
-    if (repo.has(f)) buildInputs.add(f);
+    if (!repo.has(f)) continue;
+    if (hasLiteralCredential(repo.read(f) ?? "")) {
+      notes.push(
+        `${f} holds a registry credential, so it is left out of the image; private packages will not be in the package cache.`,
+      );
+    } else buildInputs.add(f);
   }
   for (const dir of workspaces) buildInputs.add(`${dir}/package.json`);
   for (const f of repo.files) {
@@ -211,6 +216,13 @@ export function detectNode(
     notes,
     unresolved,
   };
+}
+
+/** A registry token written out in a config file, rather than read from the environment as `${NPM_TOKEN}`. */
+export function hasLiteralCredential(text: string): boolean {
+  return /(_authToken|_auth|_password|npmAuthToken|npmAuthIdent)["']?\s*[=:]\s*["']?(?!\$\{)[^\s"']/.test(
+    text,
+  );
 }
 
 function workspaceGlobs(repo: RepoFiles, pkg: PackageJson): string[] {
@@ -283,7 +295,8 @@ const NODE_TOOL = /^(npx\s+|pnpm\s+|npm\s+|yarn\s+|bun\s+|bunx\s+)/;
 
 /** Classifies a single-line CI command into a command kind, or undefined for anything narrower. */
 export function classifyNodeRun(run: string): CommandKind | undefined {
-  if (run.includes("\n") || !NODE_TOOL.test(run)) return undefined;
+  // An unresolved `${{ matrix.x }}` means nothing in a task.
+  if (run.includes("\n") || run.includes("${{") || !NODE_TOOL.test(run)) return undefined;
   if (
     /(--filter|\s-F\s|\bexec\b|e2e|integration|smoke|scale|playwright|deploy|publish|release|openapi|synth)/.test(
       run,
@@ -291,7 +304,13 @@ export function classifyNodeRun(run: string): CommandKind | undefined {
   ) {
     return undefined;
   }
-  if (/^(pnpm|npm|yarn|bun)\s+(install|ci|i)\b/.test(run)) return "install";
+  const install = run.match(/^(?:pnpm|npm|yarn|bun)\s+(?:install|ci|i)((?:\s+\S+)*)$/);
+  if (install) {
+    // `npm install -g pnpm` or `npm install some-package` sets up a tool: it is not the project's install.
+    const args = (install[1] ?? "").trim().split(/\s+/).filter(Boolean);
+    const projectInstall = args.every((a) => a.startsWith("-") && !/^(-g|--global)$/.test(a));
+    return projectInstall ? "install" : undefined;
+  }
   if (/\btype-?check\b|\btsc\b/.test(run)) return "typecheck";
   if (/\blint\b|biome\s+(check|lint|ci)\b|\beslint\b/.test(run)) return "lint";
   if (/^(pnpm|npm|yarn|bun)\s+(run\s+)?test$|\bvitest\b|\bjest\b/.test(run)) return "test";

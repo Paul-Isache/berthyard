@@ -7,17 +7,20 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { parseLabels } from "../src/backend.js";
 import {
   agentNotes,
+  buildInputPath,
   computeLock,
   dockerfile,
   hostCaCert,
@@ -25,6 +28,7 @@ import {
   nodeImage,
   parseLock,
   pythonImage,
+  readBuildInput,
   START_SCRIPT,
   serializeLock,
   WRAP_SCRIPT,
@@ -81,6 +85,48 @@ describe("Dockerfile", () => {
     assert.match(d, /UV_PROJECT_ENVIRONMENT=\/opt\/berth\/venv/);
     assert.match(d, /uv sync --frozen --no-install-project/);
     assert.doesNotMatch(d, /COPY --from=node:\S+ \/usr\/local\/ \/usr\/local\//);
+  });
+
+  it("keeps the venv and ~/.local/bin on PATH in login shells, which reset it", () => {
+    const py = dockerfile(
+      normalize({
+        project: "py",
+        runtime: { python: { version: "3.12", confidence: "high" } },
+        packageManager: { python: { name: "pip", confidence: "medium" } },
+      }),
+    );
+    const line = py.split("\n").find((l) => l.includes("/etc/profile.d/berth.sh")) ?? "";
+    assert.match(line, /export PATH="\/opt\/berth\/venv\/bin:\/home\/agent\/\.local\/bin:\$PATH"/);
+    assert.match(
+      dockerfile(node()),
+      /export PATH="\/home\/agent\/\.local\/bin:\$PATH".*profile\.d/,
+    );
+    // The line is a shell command: run it, then source what it wrote from a reset PATH.
+    const dir = mkdtempSync(join(tmpdir(), "berth-profile-"));
+    try {
+      const cmd = line.replace(/^ && /, "").replace("/etc/profile.d/berth.sh", join(dir, "p.sh"));
+      const r = spawnSync(
+        "sh",
+        [
+          "-c",
+          `${cmd} && PATH=/usr/bin:/bin && . ${join(dir, "p.sh")} && . ${join(dir, "p.sh")} && echo "$PATH"`,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(
+        r.stdout.trim(),
+        "/opt/berth/venv/bin:/home/agent/.local/bin:/usr/bin:/bin",
+        r.stderr,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("copies the start script last, so changing it rebuilds no other layer", () => {
+    const d = dockerfile(node());
+    assert.ok(d.indexOf("COPY berth-start ") > d.indexOf("COPY --chown=agent:agent deps/"));
+    assert.ok(d.indexOf("COPY berth-wrap-agents ") < d.indexOf("berth-wrap-agents @"));
   });
 
   it("warms the cache in the project's directory", () => {
@@ -155,7 +201,13 @@ describe("scripts in the image", () => {
     assert.match(START_SCRIPT, /PROJECT_DIR="\/workspace\/\$\{BERTH_WORKDIR:-\.\}"/);
     assert.match(START_SCRIPT, /tmux new-session -d -s agent/);
     assert.match(START_SCRIPT, /claude --dangerously-skip-permissions/);
-    assert.match(START_SCRIPT, /timeout --kill-after=10 "\$\{BERTH_TEST_TIMEOUT:-1800\}"/);
+    assert.match(START_SCRIPT, /limit="\$\{BERTH_TEST_TIMEOUT:-1800\}"/);
+    assert.match(START_SCRIPT, /timeout --kill-after=10 "\$limit"/);
+  });
+
+  it("berth-start calls a killed test run a timeout only once the time is up", () => {
+    // Exit 137 is also what an out-of-memory kill gives.
+    assert.match(START_SCRIPT, /"\$code" -eq 137 \] && \[ "\$SECONDS" -ge "\$limit" \]/);
   });
 
   it("tells the agent the rules and the commands", () => {
@@ -234,6 +286,40 @@ describe("writeArtifacts", () => {
       readFileSync(join(root, ".berth/.gitignore"), "utf8").trim().split("\n").pop(),
       "*",
     );
+  });
+
+  it("never copies a file from outside the repository, a secret or a missing file", () => {
+    const outside = mkdtempSync(join(tmpdir(), "berth-outside-"));
+    try {
+      writeFileSync(join(outside, "id"), "private key");
+      writeFileSync(join(root, ".env"), "TOKEN=secret");
+      mkdirSync(join(root, "patches"), { recursive: true });
+      symlinkSync(join(outside, "id"), join(root, "patches/leak.patch"));
+      symlinkSync(join(root, "package.json"), join(root, "patches/inside.json"));
+      const inputs = [
+        "package.json",
+        "patches/leak.patch",
+        "patches/inside.json",
+        ".env",
+        "gone/package.json",
+        `../${basename(outside)}/id`,
+      ];
+      const { context } = writeArtifacts(root, node(), inputs, {});
+      assert.deepEqual(readdirSync(join(context, "deps")).sort(), ["package.json", "patches"]);
+      assert.deepEqual(readdirSync(join(context, "deps/patches")), ["inside.json"]);
+      assert.ok(!existsSync(join(context, basename(outside))));
+      for (const f of inputs.slice(1)) {
+        if (f !== "patches/inside.json") assert.equal(buildInputPath(root, f), undefined, f);
+      }
+      const lock = computeLock(node(), inputs, readBuildInput(root));
+      assert.deepEqual(Object.keys(lock.inputs).sort(), [
+        "berth.yaml",
+        "package.json",
+        "patches/inside.json",
+      ]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it("finds the host's extra CA from BERTH_CA_CERT, then NODE_EXTRA_CA_CERTS", () => {

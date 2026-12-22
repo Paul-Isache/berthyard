@@ -114,10 +114,11 @@ function walk(root: string, dir = root, out: string[] = [], depth = 0): string[]
   return out;
 }
 
-/** Converts a workspace glob such as "apps/*" or "packages/**" into a matcher for directories. */
+/** Converts a workspace glob such as "apps/*", "packages/**" or "{apps,libs}/*" into a matcher for directories. */
 export function globToRegExp(glob: string): RegExp {
   const clean = glob.replace(/^\.\//, "").replace(/\/$/, "");
   let re = "";
+  let braces = 0;
   for (let i = 0; i < clean.length; i++) {
     const c = clean[i] as string;
     if (c === "*" && clean[i + 1] === "*") {
@@ -125,6 +126,13 @@ export function globToRegExp(glob: string): RegExp {
       i++;
     } else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
+    else if (c === "{" && clean.indexOf("}", i) > i) {
+      re += "(?:";
+      braces++;
+    } else if (c === "}" && braces > 0) {
+      re += ")";
+      braces--;
+    } else if (c === "," && braces > 0) re += "|";
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
   return new RegExp(`^${re}$`);

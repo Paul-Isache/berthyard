@@ -16,12 +16,14 @@ import {
   type AgentName,
   MANIFEST_FILE,
   type Manifest,
+  ManifestError,
   parseManifest,
   serializeManifest,
+  validateManifest,
 } from "./manifest.js";
 import { ensureImage, gitCommonDir, type Project, repoRoot, UserError } from "./project.js";
 import { loadRepo } from "./scan/repo.js";
-import { scan } from "./scan/scan.js";
+import { AGENT_ENV, scan } from "./scan/scan.js";
 import type { Io } from "./tasks.js";
 
 export interface InitOptions {
@@ -60,6 +62,9 @@ export async function init(opts: InitOptions, backend: Backend, io: Io): Promise
   const { manifest: scanned, buildInputs } = scan(repo, scanOpts);
   const manifest = previous ? keepLocked(scanned, previous, opts.agent !== undefined) : scanned;
 
+  // Never write a berth.yaml that berth itself would refuse to read.
+  const problems = validateManifest(manifest);
+  if (problems.length > 0) throw new ManifestError(problems);
   writeFileSync(path, serializeManifest(manifest));
   const lock = computeLock(manifest, buildInputs, readBuildInput(root));
   writeFileSync(join(root, LOCK_FILE), serializeLock(lock));
@@ -171,6 +176,12 @@ export function keepLocked(next: Manifest, prev: Manifest, agentGiven: boolean):
     if (cmd?.locked) (out.commands as Record<string, unknown>)[kind] = cmd;
   }
   if (!agentGiven) out.agents = prev.agents;
+  // The scan only knows the default agent's credentials: keep the kept agents' ones, and any name
+  // a person added, instead of quietly no longer passing them to tasks.
+  const agentKeys = new Set(Object.values(AGENT_ENV).flat());
+  out.env.fromHost = agentGiven
+    ? [...new Set([...next.env.fromHost, ...prev.env.fromHost.filter((k) => !agentKeys.has(k))])]
+    : prev.env.fromHost;
   out.resources = prev.resources;
   out.unresolved = out.unresolved.filter((u) => {
     const [a, b] = u.field.split(".");

@@ -160,12 +160,14 @@ export function detectPython(repo: RepoFiles, jobs: CiJob[]): PythonFindings | u
   const hasTests = repo.files.some(
     (f) => /(^|\/)(test_[^/]+|[^/]+_test)\.py$/.test(f) || f.endsWith("conftest.py"),
   );
+  // A step that runs pytest here, not one that installs it, runs it elsewhere or needs a CI matrix.
   const ciRun = (re: RegExp) => {
     for (const job of jobs)
-      for (const s of job.steps) if (s.run && !s.run.includes("\n") && re.test(s.run)) return s;
+      for (const s of job.steps)
+        if (s.run && !s.workingDirectory && !/\n|\$\{\{/.test(s.run) && re.test(s.run)) return s;
     return undefined;
   };
-  const ciTest = ciRun(/\bpytest\b/);
+  const ciTest = ciRun(PYTEST_RUN);
   if (ciTest?.run)
     commands.test = {
       run: ciTest.run,
@@ -229,6 +231,9 @@ export function detectPython(repo: RepoFiles, jobs: CiJob[]): PythonFindings | u
     unresolved,
   };
 }
+
+const PYTEST_RUN =
+  /^(?:(?:uv|poetry|pdm|hatch|pipenv)\s+run\s+)?(?:python3?\s+-m\s+)?(?:coverage\s+run\s+-m\s+)?pytest\b/;
 
 const NATIVE_BUILD = new Set(["psycopg2", "mysqlclient", "uwsgi", "pycairo", "python-ldap"]);
 

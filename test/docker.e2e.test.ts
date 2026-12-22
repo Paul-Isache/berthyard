@@ -157,6 +157,11 @@ describe("berth on a real Docker daemon", {
     assert.match(r.stderr, /Read-only file system/);
   });
 
+  it("keeps berth's PATH in the login shells that run the install and test commands", async () => {
+    const r = await new DockerBackend().exec(`berth-${project}-two`, ["bash", "-lc", "echo $PATH"]);
+    assert.match(r.stdout, /^\/home\/agent\/\.local\/bin:/);
+  });
+
   it("down --discard removes a task with nothing to keep", async () => {
     const r = await berth(repo, "down", "two", "--discard");
     assert.equal(r.code, 0, r.stderr);

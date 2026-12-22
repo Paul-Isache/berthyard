@@ -45,9 +45,14 @@ export function decide(
   return decided;
 }
 
-/** The major version of something like "22", "v22.11.0", ">=22.12" or "^20 || ^22" (highest wins). */
+/** The major version of something like "22", "v22.11.0", ">=22.12" or "^20 || ^22" (highest allowed wins). */
 export function majorOf(v: string): string | undefined {
-  const majors = [...v.matchAll(/(\d+)(?:\.\d+)*/g)].map((m) => Number.parseInt(m[1] ?? "", 10));
+  // An upper bound such as "<21" excludes its own major: ">=18 <21" must not give 21.
+  const majors = [...v.matchAll(/(<(?!=)\s*)?v?(\d+)((?:\.[\dx*]+)*)/g)].map((m) => {
+    const major = Number.parseInt(m[2] ?? "", 10);
+    const excluded = m[1] !== undefined && /^(\.[0x*]+)*$/.test(m[3] ?? "");
+    return excluded ? major - 1 : major;
+  });
   if (majors.length === 0) return undefined;
   return String(Math.max(...majors));
 }

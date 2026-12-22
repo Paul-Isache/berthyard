@@ -116,13 +116,15 @@ export class DockerBackend implements Backend {
     ];
     args.push(spec.foreground ? "--rm" : "--detach");
     for (const [k, v] of Object.entries(spec.labels)) args.push("--label", `${k}=${v}`);
-    for (const [k, v] of Object.entries(spec.env)) args.push("--env", `${k}=${v}`);
+    // Values go through docker's own environment, not its arguments: any local user can read the
+    // arguments of a running process, and some of these are API keys.
+    for (const k of Object.keys(spec.env)) args.push("--env", k);
     for (const [host, ctr] of Object.entries(spec.readOnlyMounts)) {
-      args.push("--mount", `type=bind,source=${host},target=${ctr},readonly`);
+      args.push("--mount", mountSpec(["type=bind", `source=${host}`, `target=${ctr}`, "readonly"]));
     }
     for (const p of spec.ports) args.push("--publish", `127.0.0.1::${p}`);
     args.push(spec.image);
-    return exec(this.bin, args, { onOutput: spec.onOutput });
+    return exec(this.bin, args, { onOutput: spec.onOutput, env: { ...process.env, ...spec.env } });
   }
 
   async list(labels: Record<string, string>): Promise<ContainerInfo[]> {
@@ -168,6 +170,11 @@ export class DockerBackend implements Backend {
   logs(container: string, follow: boolean): Promise<ExecResult> {
     return exec(this.bin, ["logs", ...(follow ? ["--follow"] : []), container], { inherit: true });
   }
+}
+
+/** docker reads --mount as one CSV record, so a path with a comma or a quote must be quoted. */
+export function mountSpec(fields: string[]): string {
+  return fields.map((f) => (/[",]/.test(f) ? `"${f.replaceAll('"', '""')}"` : f)).join(",");
 }
 
 export function parseLabels(s: string): Record<string, string> {

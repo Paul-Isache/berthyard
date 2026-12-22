@@ -121,6 +121,21 @@ describe("rescanning with --force", () => {
     assert.deepEqual(out.unresolved, [{ field: "ports", reason: "z" }]);
   });
 
+  it("keeps passing the kept agent's credentials and the names a person added", () => {
+    const prev = sample();
+    prev.agents = { default: "codex", install: ["codex"] };
+    prev.env.fromHost = ["OPENAI_API_KEY", "NPM_TOKEN"];
+    const next = sample();
+    next.env.fromHost = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+    assert.deepEqual(keepLocked(next, prev, false).env.fromHost, ["OPENAI_API_KEY", "NPM_TOKEN"]);
+    // A newly chosen agent brings its own credentials; the other agent's are no longer passed.
+    assert.deepEqual(keepLocked(next, prev, true).env.fromHost, [
+      "ANTHROPIC_API_KEY",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "NPM_TOKEN",
+    ]);
+  });
+
   it("takes a newly chosen agent", () => {
     const prev = sample();
     prev.agents = { default: "codex", install: ["codex"] };

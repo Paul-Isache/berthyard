@@ -2,14 +2,24 @@
 // Copyright (C) 2026 Paul Isache
 
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { parse, stringify } from "yaml";
 import type { AgentName, Manifest } from "./manifest.js";
 import { serializeManifest } from "./manifest.js";
+import { isSecretFile } from "./scan/repo.js";
 
 /** Bump when generated files change in a way that needs a new image. */
-export const TEMPLATE_VERSION = 4;
+export const TEMPLATE_VERSION = 5;
 export const LOCK_FILE = "berth.lock";
 export const ARTIFACT_DIR = ".berth";
 
@@ -130,6 +140,8 @@ export function dockerfile(m: Manifest, host: HostOptions = {}): string {
     .filter((x): x is string => Boolean(x));
   const pyPm = m.packageManager.python;
   const depsDir = m.workdir ? `/opt/berth/deps/${m.workdir}` : "/opt/berth/deps";
+  // A login shell (`bash -l`, every tmux window) runs /etc/profile, which resets PATH: put ours back.
+  const userPath = `${python ? "/opt/berth/venv/bin:" : ""}/home/agent/.local/bin`;
   const runtimes = [node ? `Node ${node}` : "", python ? `Python ${python}` : ""]
     .filter(Boolean)
     .join(", ");
@@ -171,7 +183,7 @@ export function dockerfile(m: Manifest, host: HostOptions = {}): string {
     "",
     `# 3. Agent CLIs, on berth's own Node ${AGENT_NODE} so they never depend on the project's`,
     `COPY --from=${nodeImage(AGENT_NODE)} /usr/local/ ${AGENT_NODE_HOME}/`,
-    "COPY berth-start berth-wrap-agents /usr/local/bin/",
+    "COPY berth-wrap-agents /usr/local/bin/",
   );
   if (agentPkgs.length > 0) {
     lines.push(
@@ -184,7 +196,8 @@ export function dockerfile(m: Manifest, host: HostOptions = {}): string {
     "# 4. The agent user and the agent's notes",
     "RUN (userdel --remove node 2>/dev/null || true) \\",
     " && useradd --create-home --uid 1000 --shell /bin/bash agent \\",
-    " && mkdir -p /workspace /opt/berth/deps && chown -R agent:agent /workspace /opt/berth/deps",
+    " && mkdir -p /workspace /opt/berth/deps && chown -R agent:agent /workspace /opt/berth/deps \\",
+    ` && printf '%s\\n' 'case ":$PATH:" in *":/home/agent/.local/bin:"*) ;; *) export PATH="${userPath}:$PATH" ;; esac' > /etc/profile.d/berth.sh`,
     "COPY --chown=agent:agent home/ /home/agent/",
     "USER agent",
   );
@@ -192,7 +205,7 @@ export function dockerfile(m: Manifest, host: HostOptions = {}): string {
     lines.push(
       "ENV VIRTUAL_ENV=/opt/berth/venv UV_PROJECT_ENVIRONMENT=/opt/berth/venv POETRY_VIRTUALENVS_CREATE=false",
     );
-    lines.push('ENV PATH="/opt/berth/venv/bin:/home/agent/.local/bin:$PATH"');
+    lines.push(`ENV PATH="${userPath}:$PATH"`);
     lines.push(
       "USER root",
       "RUN mkdir -p /opt/berth/venv && chown agent:agent /opt/berth/venv",
@@ -200,7 +213,7 @@ export function dockerfile(m: Manifest, host: HostOptions = {}): string {
     );
     lines.push("RUN python -m venv /opt/berth/venv");
   } else {
-    lines.push('ENV PATH="/home/agent/.local/bin:$PATH"');
+    lines.push(`ENV PATH="${userPath}:$PATH"`);
   }
   lines.push(
     "",
@@ -209,6 +222,8 @@ export function dockerfile(m: Manifest, host: HostOptions = {}): string {
     `WORKDIR ${depsDir}`,
     `RUN ${warmCommand(m)}`,
     "",
+    "# 6. The start script, last: changing it rebuilds nothing above",
+    "COPY berth-start /usr/local/bin/",
     "WORKDIR /workspace",
     'ENTRYPOINT ["/usr/local/bin/berth-start"]',
     "",
@@ -326,11 +341,17 @@ if [ "\${BERTH_MODE:-task}" = verify ]; then
   [ "$(cat "$STATE/install")" = ok ] || { status "failed: install"; exit 10; }
   if [ -z "\${BERTH_TEST:-}" ]; then status "verified: no test command"; exit 0; fi
   status testing
-  (cd "$PROJECT_DIR" && timeout --kill-after=10 "\${BERTH_TEST_TIMEOUT:-1800}" bash -lc "$BERTH_TEST")
+  limit="\${BERTH_TEST_TIMEOUT:-1800}"
+  SECONDS=0
+  (cd "$PROJECT_DIR" && timeout --kill-after=10 "$limit" bash -lc "$BERTH_TEST")
   code=$?
   echo "$code" > "$STATE/test"
   if [ "$code" -eq 0 ]; then status "verified"; exit 0; fi
-  if [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then status "tests timed out"; exit 21; fi
+  # 137 is also what a test killed for using too much memory gives: a timeout only once the time is up.
+  if [ "$code" -eq 124 ] || { [ "$code" -eq 137 ] && [ "$SECONDS" -ge "$limit" ]; }; then
+    status "tests timed out"
+    exit 21
+  fi
   status "tests failed"
   exit 20
 fi
@@ -405,9 +426,11 @@ export function writeArtifacts(
   rmSync(context, { recursive: true, force: true });
   mkdirSync(join(context, "deps"), { recursive: true });
   for (const f of buildInputs) {
+    const src = buildInputPath(root, f);
+    if (!src) continue;
     const dest = join(context, "deps", f);
     mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(root, f), dest);
+    copyFileSync(src, dest);
   }
   writeFileSync(join(context, "berth-start"), START_SCRIPT, { mode: 0o755 });
   writeFileSync(join(context, "berth-wrap-agents"), WRAP_SCRIPT, { mode: 0o755 });
@@ -430,10 +453,29 @@ export function writeArtifacts(
   return { dockerfile: dockerfilePath, context };
 }
 
+/**
+ * The file to read for a build input, or undefined when it must not go into an image: a path that
+ * leaves the repository (also through a symbolic link), a file that may hold secrets, or one that
+ * is missing. Build inputs come from berth.lock, which a repository's author controls.
+ */
+export function buildInputPath(root: string, path: string): string | undefined {
+  if (path.startsWith("/") || path.split(/[\\/]/).includes("..") || isSecretFile(path))
+    return undefined;
+  try {
+    const real = realpathSync(join(root, path));
+    if (!real.startsWith(realpathSync(root) + sep) || !statSync(real).isFile()) return undefined;
+    return real;
+  } catch {
+    return undefined;
+  }
+}
+
 export function readBuildInput(root: string): (path: string) => Buffer | undefined {
   return (path) => {
+    const src = buildInputPath(root, path);
+    if (!src) return undefined;
     try {
-      return readFileSync(join(root, path));
+      return readFileSync(src);
     } catch {
       return undefined;
     }

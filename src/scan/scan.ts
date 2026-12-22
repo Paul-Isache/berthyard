@@ -182,17 +182,22 @@ export function scan(fullRepo: RepoFiles, opts: ScanOptions = {}): ScanResult {
   return { manifest, buildInputs: inputs };
 }
 
+/** A name Docker accepts in an image and container name: no leading, trailing or doubled separators. */
 export function projectName(repo: RepoFiles): string {
   const fromDir = basename(repo.root)
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "");
+    .replace(/[._-]{2,}/g, "-")
+    .replace(/^[._-]|[._-]$/g, "");
   if (fromDir) return fromDir;
   const pkg = readJson<{ name?: string }>(repo, "package.json");
-  return (pkg?.name ?? "project")
+  const fromPkg = (pkg?.name ?? "")
     .replace(/^@[^/]+\//, "")
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-");
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/[._-]{2,}/g, "-")
+    .replace(/^[._-]|[._-]$/g, "");
+  return fromPkg || "project";
 }
 
 function orderCommands(
@@ -249,11 +254,9 @@ function detectServices(repo: RepoFiles, jobs: CiJob[]): Record<string, Service>
   const services: Record<string, Service> = {};
   for (const job of jobs) {
     for (const svc of job.services) {
-      const name = svc.name.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-      if (services[name]?.image === svc.image) continue;
-      const key = services[name]
-        ? `${name}-${job.name}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-")
-        : name;
+      const name = serviceName(svc.name);
+      if (!name || services[name]?.image === svc.image) continue;
+      const key = services[name] ? serviceName(`${name}-${job.name}`) : name;
       const connect: Record<string, string> = {};
       const envs = [job.env, ...job.steps.map((s) => s.env)];
       for (const env of envs) {
@@ -286,8 +289,9 @@ function detectServices(repo: RepoFiles, jobs: CiJob[]): Record<string, Service>
       }
     )?.services;
     if (!svcs || typeof svcs !== "object") continue;
-    for (const [name, s] of Object.entries(svcs)) {
-      if (typeof s?.image !== "string" || services[name]) continue;
+    for (const [rawName, s] of Object.entries(svcs)) {
+      const name = serviceName(rawName);
+      if (typeof s?.image !== "string" || !name || services[name]) continue;
       const svc: Service = { image: s.image, source: f };
       const ports = Array.isArray(s.ports)
         ? s.ports
@@ -301,9 +305,18 @@ function detectServices(repo: RepoFiles, jobs: CiJob[]): Record<string, Service>
   return services;
 }
 
+/** A service's name in the form berth.yaml accepts. */
+function serviceName(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .replace(/^[^a-z0-9]+/, "");
+}
+
 function detectPorts(repo: RepoFiles, workspaces: string[]): Port[] {
   const ports: Port[] = [];
   const add = (name: string, container: number, source: string) => {
+    if (container < 1 || container > 65535 || !Number.isInteger(container)) return;
     if (!ports.some((p) => p.container === container)) ports.push({ name, container, source });
   };
   const dc = readJson<{ forwardPorts?: unknown[] }>(repo, ".devcontainer/devcontainer.json");

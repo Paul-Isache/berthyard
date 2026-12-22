@@ -139,6 +139,12 @@ describe("mistakes", () => {
     assert.match(r.stderr, /unknown agent 'gpt'/);
   });
 
+  it("rejects a --timeout that is not a number of seconds", async () => {
+    const r = await runCli("up", "x", "--timeout", "soon");
+    assert.equal(r.code, EXIT_USAGE);
+    assert.match(r.stderr, /--timeout must be a number of seconds/);
+  });
+
   it("needs a directory after -C", async () => {
     const r = await runCli("-C");
     assert.equal(r.code, EXIT_USAGE);

@@ -134,8 +134,11 @@ export async function up(
     cpus: p.manifest.resources.cpus,
     memory: p.manifest.resources.memory,
   });
-  if (r.code !== 0)
+  if (r.code !== 0) {
+    // docker can leave a created container behind, which would make the next `up` say it exists.
+    await backend.remove(name).catch(() => undefined);
     throw new Error(`Could not start the task container:\n${(r.stderr || r.stdout).trim()}`);
+  }
   io.out(`berth: started task '${task}' (${agent}) on branch ${branch} from ${base.slice(0, 8)}.`);
   if (opts.detach) {
     io.out(
@@ -202,6 +205,8 @@ export interface TaskState {
   uncommitted: number;
   /** "agent" while the agent runs in its terminal; empty once it has exited to a shell. */
   foreground: string;
+  /** False when the commit and change counts could not be read, so they say nothing. */
+  gitOk: boolean;
 }
 
 /** Reads a task's progress from inside its container, in one exec. */
@@ -209,14 +214,14 @@ export async function readState(backend: Backend, name: string): Promise<TaskSta
   const script = [
     "s=$(cat ~/.berth/status 2>/dev/null)",
     "i=$(cat ~/.berth/install 2>/dev/null)",
-    'a=0; u=0; if [ -d /workspace/.git ]; then a=$(git -C /workspace rev-list --count "$BERTH_BASE..HEAD" 2>/dev/null || echo 0); u=$(git -C /workspace status --porcelain 2>/dev/null | wc -l); fi',
+    'a=0; u=0; g=ok; if [ -d /workspace/.git ]; then a=$(git -C /workspace rev-list --count "$BERTH_BASE..HEAD" 2>/dev/null) || g=failed; u=$(set -o pipefail; git -C /workspace status --porcelain 2>/dev/null | wc -l) || g=failed; fi',
     // The agent runs as a child of the pane's script; once it exits, a plain shell replaces the script.
     "pp=$(tmux display-message -p -t agent '#{pane_pid}' 2>/dev/null)",
-    'f=""; if [ -n "$pp" ] && [ -f ~/.berth/agent.sh ] && pgrep -P "$pp" >/dev/null 2>&1 && grep -q "$pp" <(pgrep -f "bash $HOME/.berth/agent.sh"); then f=agent; fi',
-    'printf "%s\\n%s\\n%s\\n%s\\n%s\\n" "$s" "$i" "$a" "$u" "$f"',
+    'f=""; if [ -n "$pp" ] && [ -f ~/.berth/agent.sh ] && pgrep -P "$pp" >/dev/null 2>&1 && grep -qx "$pp" <(pgrep -f "bash $HOME/.berth/agent.sh"); then f=agent; fi',
+    'printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" "$s" "$i" "$a" "$u" "$f" "$g"',
   ].join("; ");
   const r = await backend.exec(name, ["bash", "-c", script]);
-  const [status = "", install = "", ahead = "0", uncommitted = "0", foreground = ""] =
+  const [status = "", install = "", ahead = "0", uncommitted = "0", foreground = "", git = ""] =
     r.stdout.split("\n");
   return {
     status: r.code === 0 ? status.trim() : "",
@@ -224,6 +229,7 @@ export async function readState(backend: Backend, name: string): Promise<TaskSta
     ahead: Number.parseInt(ahead, 10) || 0,
     uncommitted: Number.parseInt(uncommitted, 10) || 0,
     foreground: foreground.trim(),
+    gitOk: r.code === 0 && git.trim() === "ok",
   };
 }
 
@@ -296,19 +302,44 @@ export interface SyncResult {
   uncommitted: number;
 }
 
+/** Where berth notes the commit it last copied to a task's branch, to tell its own updates from the person's. */
+export function syncRef(task: string): string {
+  return `refs/berth/tasks/${task}`;
+}
+
+async function commitAt(root: string, ref: string): Promise<string> {
+  const r = await exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    cwd: root,
+  });
+  return r.code === 0 ? r.stdout.trim() : "";
+}
+
 /**
  * Copies the task's commits to the host branch agent/<task> through a git bundle.
  * The container never gets write access to the host repository: the host pulls.
+ * The branch is overwritten, because an agent may rewrite its history, but only while it still
+ * holds what berth last put there: commits a person added on the host are never dropped.
  */
 export async function sync(p: Project, backend: Backend, info: ContainerInfo): Promise<SyncResult> {
   const branch = info.labels[LABEL.branch] ?? "";
   const base = info.labels[LABEL.base] ?? "";
+  const task = info.labels[LABEL.task] ?? "";
   if (info.state !== "running")
     throw new UserError(
       `Task container is ${info.state}; start it with \`docker start ${info.name}\` to sync.`,
     );
   const state = await readState(backend, info.name);
+  if (!state.gitOk)
+    throw new UserError(
+      `Could not read the git state of task '${task}', so its commits cannot be copied. See \`berth logs ${task}\`; \`berth down ${task} --discard\` removes it without copying.`,
+    );
   if (state.ahead === 0) return { branch, base, commits: 0, uncommitted: state.uncommitted };
+  const onHost = await commitAt(p.root, `refs/heads/${branch}`);
+  if (onHost && onHost !== (await commitAt(p.root, syncRef(task)))) {
+    throw new UserError(
+      `Branch ${branch} changed on the host since berth last copied the task's commits to it, and copying again would drop that. Keep it under another name (\`git branch -m ${branch} ${branch}-host\`) and run this again.`,
+    );
+  }
   const bundle = "/tmp/berth-sync.bundle";
   const made = await backend.exec(info.name, [
     "git",
@@ -326,15 +357,35 @@ export async function sync(p: Project, backend: Backend, info: ContainerInfo): P
   try {
     const local = join(dir, "task.bundle");
     await backend.copyFrom(info.name, bundle, local);
-    await execOk("git", ["fetch", "--quiet", "--no-tags", local, `+HEAD:refs/heads/${branch}`], {
-      cwd: p.root,
-    });
+    const fetched = await exec(
+      "git",
+      [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        local,
+        `+HEAD:refs/heads/${branch}`,
+        `+HEAD:${syncRef(task)}`,
+      ],
+      { cwd: p.root },
+    );
+    if (fetched.code !== 0) {
+      if (/refusing to fetch into/i.test(fetched.stderr)) {
+        throw new UserError(
+          `Branch ${branch} is checked out on the host, so berth cannot update it. Switch to another branch there and run this again.`,
+        );
+      }
+      throw new Error(`Could not fetch the task's commits:\n${fetched.stderr.trim()}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   return { branch, base, commits: state.ahead, uncommitted: state.uncommitted };
 }
 
-export async function remove(backend: Backend, info: ContainerInfo): Promise<void> {
+/** Removes the task's container, and berth's note of what it copied: the branch itself stays. */
+export async function remove(p: Project, backend: Backend, info: ContainerInfo): Promise<void> {
   await backend.remove(info.name);
+  const task = info.labels[LABEL.task];
+  if (task) await exec("git", ["update-ref", "-d", syncRef(task)], { cwd: p.root });
 }

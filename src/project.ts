@@ -16,6 +16,8 @@ import {
   writeArtifacts,
 } from "./generate.js";
 import { MANIFEST_FILE, type Manifest, parseManifest } from "./manifest.js";
+import { loadRepo } from "./scan/repo.js";
+import { scan } from "./scan/scan.js";
 
 export interface Project {
   root: string;
@@ -64,8 +66,7 @@ export async function ensureImage(
   log: (line: string) => void,
   buildInputs?: string[],
 ): Promise<{ image: string; built: boolean; lock: Lock }> {
-  const inputs =
-    buildInputs ?? Object.keys(p.lock?.inputs ?? {}).filter((f) => f !== MANIFEST_FILE);
+  const inputs = buildInputs ?? (await lockedInputs(p));
   const lock = computeLock(p.manifest, inputs, readBuildInput(p.root));
   if (!p.lock || p.lock.imageTag !== lock.imageTag) {
     writeFileSync(join(p.root, LOCK_FILE), serializeLock(lock));
@@ -101,6 +102,18 @@ export async function ensureImage(
   });
   log(`berth: built ${image}. Full log: .berth/build.log`);
   return { image, built: true, lock };
+}
+
+/**
+ * The dependency files the image is built from: the ones berth.lock lists, or, when berth.lock is
+ * missing, the ones a scan finds. Without them the image would be built with an empty package cache.
+ */
+async function lockedInputs(p: Project): Promise<string[]> {
+  if (p.lock?.inputs) return Object.keys(p.lock.inputs).filter((f) => f !== MANIFEST_FILE);
+  const opts: Parameters<typeof scan>[1] & object = { project: p.manifest.project };
+  if (p.manifest.workdir) opts.workdir = p.manifest.workdir;
+  if (p.manifest.packageManager.node) opts.nodePackageManager = p.manifest.packageManager.node;
+  return scan(await loadRepo(p.root), opts).buildInputs;
 }
 
 function truncate(s: string, n: number): string {
